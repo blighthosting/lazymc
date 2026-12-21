@@ -68,6 +68,17 @@ pub fn unfreeze(pid: u32) -> bool {
     );
 }
 
+/// blight: SIGKILL every process this one may signal except itself and PID 1 (`kill(-1)`: one call, so a process
+/// that forks faster than it can be listed doesn't escape).
+#[cfg(unix)]
+pub fn kill_all_others() {
+    match signal::kill(Pid::from_raw(-1), Signal::SIGKILL) {
+        // ESRCH: there was nothing else to kill.
+        Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
+        Err(err) => warn!(target: "lazymc", "Killing leftover processes failed: {err}"),
+    }
+}
+
 #[cfg(unix)]
 pub fn unix_signal(pid: u32, signal: Signal) -> bool {
     match signal::kill(Pid::from_raw(pid as i32), signal) {

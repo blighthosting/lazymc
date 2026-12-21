@@ -521,6 +521,12 @@ pub async fn invoke_server_cmd(
     // Forget server PID
     state.pid.lock().await.take();
 
+    // blight: nothing the server started outlives it (server.kill_leftovers).
+    #[cfg(unix)]
+    if config.server.kill_leftovers {
+        os::kill_all_others();
+    }
+
     // Give server a little more time to quit forgotten threads
     time::sleep(SERVER_QUIT_COOLDOWN).await;
 

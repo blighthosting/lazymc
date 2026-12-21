@@ -186,6 +186,12 @@ pub struct Server {
     #[serde(default = "bool_true")]
     pub freeze_process: bool,
 
+    /// blight: once the server process has exited, SIGKILL every other process lazymc may signal, so nothing the
+    /// server started outlives it. Only for a container of the server's own (there that leaves PID 1 and lazymc):
+    /// anywhere else it kills everything else the user runs.
+    #[serde(default)]
+    pub kill_leftovers: bool,
+
     /// Immediately wake server when starting lazymc.
     #[serde(default)]
     pub wake_on_start: bool,
