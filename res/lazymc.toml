@@ -42,6 +42,11 @@ command = "java -Xmx1G -Xms1G -jar server.jar --nogui"
 # Only works on Unix (Linux or MacOS), ignored on Windows
 #freeze_process = true
 
+# blight: once the server process has exited (sleep, stop, crash), SIGKILL every other process lazymc may signal, so
+# nothing the server started keeps running while it sleeps. ONLY inside a container of the server's own, where that
+# leaves PID 1 and lazymc; anywhere else it kills everything else the user is running.
+#kill_leftovers = false
+
 # Immediately wake server when starting lazymc.
 #wake_on_start = false
 

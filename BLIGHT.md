@@ -1,6 +1,6 @@
 # blight's fork of lazymc
 
-This is [timvisee/lazymc](https://github.com/timvisee/lazymc) v0.2.11 with one patch, for
+This is [timvisee/lazymc](https://github.com/timvisee/lazymc) v0.2.11 with two patches, for
 [blight](https://github.com/blighthosting/platform)'s nano Minecraft servers. lazymc is GPL-3.0 (see `LICENSE`), and
 so is this fork. Every changed line is marked with a `blight:` comment; the branch is `blight/proxy-listener`, and the
 nano image builds a pinned commit of it.
@@ -26,3 +26,19 @@ listener is unchanged: no header expected, the socket peer is the client.
 binds it where only the node itself can reach it (a 127.0.0.1 allocation; mc-router runs on the node).
 
 Tests: `cargo test proxy::tests`.
+
+## The patch: nothing outlives the server (`server.kill_leftovers`)
+
+lazymc stops the server process when nobody is online, but anything that process started and left behind (a mod or
+plugin's `setsid` child, the real server behind a wrapper jar) keeps running: for a host that sleeps free servers to
+save the node's CPU and memory, that is a free background job.
+
+With `server.kill_leftovers = true`, once the server process has exited (sleep, stop, crash, start timeout) lazymc sends
+SIGKILL to every other process it may signal: one `kill(-1)`, so a process that forks faster than it can be listed
+doesn't escape, and SIGKILL can't be caught. The kernel leaves out the caller and PID 1.
+
+**Only for a container of the server's own**, where that leaves PID 1 (blight's start script) and lazymc. Anywhere
+else it kills everything else the user is running. Off by default.
+
+Checked in blight's nano image (`check-sleep.sh`: a stand-in server leaves a `setsid` child behind, and it's gone by
+the time lazymc reports the server asleep); not unit-tested here, because the test would kill the developer's session.
