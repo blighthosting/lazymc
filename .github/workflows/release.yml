@@ -1,0 +1,43 @@
+# blight: builds the static binary blight's nano Minecraft image runs and publishes it as the release
+# blight-<commit>, with its SHA-256. The image pins the commit and the hash and downloads this file.
+name: Release binary
+
+on:
+  push:
+    branches: [blight/proxy-listener]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.sha }}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      FILE: lazymc-x86_64-linux-musl
+      TAG: blight-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test and build (static musl)
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src \
+            rust:1.85-alpine@sha256:4333721398de61f53ccbe53b0b855bcc4bb49e55828e8f652d7a8ac33dd0c118 \
+            sh -c 'apk add --no-cache musl-dev && cargo test --release --locked && cargo build --release --locked'
+          cp target/release/lazymc "$FILE"
+          ./"$FILE" --version
+          sha256sum "$FILE" | tee "$FILE.sha256"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG is already published"; exit 0; fi
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "lazymc for blight (${GITHUB_SHA::7})" \
+            --notes "Static x86_64 Linux (musl) build of commit $GITHUB_SHA, GPL-3.0. Source: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" \
+            "$FILE" "$FILE.sha256"
