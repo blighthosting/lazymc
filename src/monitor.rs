@@ -3,12 +3,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::BytesMut;
-use minecraft_protocol::decoder::Decoder;
+use minecraft_protocol::data::server_status::{OnlinePlayers, ServerVersion};
+use minecraft_protocol::decoder::{Decoder, DecoderReadExt};
 use minecraft_protocol::version::v1_14_4::handshake::Handshake;
 use minecraft_protocol::version::v1_20_3::status::{
-    PingRequest, PingResponse, ServerStatus, StatusRequest, StatusResponse,
+    Description, PingRequest, PingResponse, ServerStatus, StatusRequest,
 };
 use rand::Rng;
+use serde::Deserialize;
+use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::time;
@@ -183,8 +186,12 @@ async fn wait_for_status(client: &Client, stream: &mut TcpStream) -> Result<Serv
 
         // Catch status response
         if packet.id == packets::status::CLIENT_STATUS {
-            let status = StatusResponse::decode(&mut packet.data.as_slice()).map_err(|_| ())?;
-            return Ok(status.server_status);
+            let json = packet
+                .data
+                .as_slice()
+                .read_string(u16::MAX)
+                .map_err(|_| ())?;
+            return parse_status(&json);
         }
     }
 
@@ -244,4 +251,106 @@ async fn wait_for_ping_timeout(
     tokio::time::timeout(Duration::from_secs(PING_TIMEOUT), status)
         .await
         .map_err(|_| ())?
+}
+
+/// The parts of a server's status we use.
+#[derive(Deserialize)]
+struct StatusReply {
+    version: ServerVersion,
+    players: PlayerCount,
+    #[serde(default)]
+    description: Value,
+    favicon: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PlayerCount {
+    max: u32,
+    online: u32,
+}
+
+/// Read a status as the server sent it.
+///
+/// A server whose status can't be read is never seen as started and is killed at the start timeout, so this reads
+/// only what we use, and a MOTD the protocol crate can't model is kept as its plain text.
+fn parse_status(json: &str) -> Result<ServerStatus, ()> {
+    let reply: StatusReply = serde_json::from_str(json).map_err(|_| ())?;
+    let description = serde_json::from_value(reply.description.clone())
+        .unwrap_or_else(|_| Description::Text(plain_text(&reply.description)));
+    Ok(ServerStatus {
+        version: reply.version,
+        players: OnlinePlayers {
+            max: reply.players.max,
+            online: reply.players.online,
+            sample: vec![],
+        },
+        description,
+        favicon: reply.favicon,
+    })
+}
+
+/// The text of a chat component, without its formatting.
+fn plain_text(component: &Value) -> String {
+    match component {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts.iter().map(plain_text).collect(),
+        Value::Object(fields) => ["text", "extra"]
+            .iter()
+            .filter_map(|key| fields.get(*key))
+            .map(plain_text)
+            .collect(),
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_status, Description};
+
+    fn description(json: &str) -> Description {
+        parse_status(json).expect(json).description
+    }
+
+    #[test]
+    fn reads_a_plain_motd() {
+        // Paper 1.21.4
+        let status = parse_status(
+            r#"{"version":{"name":"Paper 1.21.4","protocol":769},"enforcesSecureChat":true,"description":"A Minecraft Server","players":{"max":20,"online":3}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            status.description,
+            Description::Text("A Minecraft Server".into())
+        );
+        assert_eq!((status.players.online, status.players.max), (3, 20));
+        assert_eq!(status.version.protocol, 769);
+    }
+
+    #[test]
+    fn reads_a_motd_sent_as_a_component() {
+        // Paper 1.20.1: every server older than 1.20.3 sends an object
+        assert!(matches!(
+            description(
+                r#"{"version":{"name":"Paper 1.20.1","protocol":763},"enforcesSecureChat":true,"description":{"text":"A Minecraft Server"},"players":{"max":20,"online":0}}"#
+            ),
+            Description::Component(_)
+        ));
+    }
+
+    #[test]
+    fn a_motd_the_crate_cannot_model_is_read_as_its_text() {
+        // Paper 1.21.4 with motd=\u00A7aGreen \u00A7lbold\u00A7r server: a bare string inside "extra"
+        assert_eq!(
+            description(
+                r#"{"version":{"name":"Paper 1.21.4","protocol":769},"enforcesSecureChat":true,"description":{"text":"","extra":[{"text":"Green ","extra":[{"text":"bold","bold":true}],"color":"green"}," server"]},"players":{"max":20,"online":0}}"#
+            ),
+            Description::Text("Green bold server".into())
+        );
+        for odd in [r#"["a",{"text":"b"}]"#, "7", "null", r#"{"translate":"x"}"#] {
+            let json = format!(
+                r#"{{"version":{{"name":"x","protocol":769}},"players":{{"max":1,"online":0,"sample":[{{"name":"line","id":"not a uuid"}}]}},"description":{odd}}}"#
+            );
+            assert!(parse_status(&json).is_ok(), "{odd}");
+        }
+    }
 }
